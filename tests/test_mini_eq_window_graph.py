@@ -108,6 +108,36 @@ class FakeGraphArea:
         return self.height
 
 
+class FakeDotContext:
+    def __init__(self) -> None:
+        self.arcs: list[tuple[float, float, float]] = []
+        self.stroke_count = 0
+
+    def set_source_rgb(self, *_color: float) -> None:
+        pass
+
+    def set_line_width(self, _width: float) -> None:
+        pass
+
+    def new_path(self) -> None:
+        pass
+
+    def move_to(self, _x: float, _y: float) -> None:
+        pass
+
+    def line_to(self, _x: float, _y: float) -> None:
+        pass
+
+    def stroke(self) -> None:
+        self.stroke_count += 1
+
+    def arc(self, x: float, y: float, radius: float, _start: float, _end: float) -> None:
+        self.arcs.append((x, y, radius))
+
+    def fill(self) -> None:
+        pass
+
+
 class FakeGraphDragGesture:
     def __init__(self, start_x: float, start_y: float, state=0) -> None:
         self.start_x = start_x
@@ -125,6 +155,7 @@ class FakeGraphController:
     def __init__(self, bands: list[core.EqBand], preamp_db: float = 0.0) -> None:
         self.bands = bands
         self.preamp_db = preamp_db
+        self.eq_enabled = True
         self.frequency_updates: list[tuple[int, float]] = []
         self.gain_updates: list[tuple[int, float]] = []
         self.q_updates: list[tuple[int, float]] = []
@@ -210,23 +241,21 @@ class GraphInteractionWindow(window_graph.MiniEqWindowGraphMixin):
         return x, y
 
 
-def test_response_caches_follow_processing_rate() -> None:
-    band = core.EqBand(core.FILTER_TYPES["Bell"], 16000.0, gain_db=6.0)
-    window = GraphInteractionWindow([band])
-    rate = 48000
-    window.controller.active_sample_rate = lambda: rate
-    bounds = (600.0, 300.0, 30.0, 15.0, 15.0, 30.0)
-    total48 = window.total_response_points(*bounds)
-    selected48 = window.selected_response_points(*bounds, band)
-    assert window.total_response_points(*bounds) is total48
-    assert window.selected_response_points(*bounds, band) is selected48
-    rate = 192000
-    total192 = window.total_response_points(*bounds)
-    selected192 = window.selected_response_points(*bounds, band)
-    assert total192 != total48
-    assert selected192 != selected48
-    assert window.total_response_points(*bounds) is total192
-    assert window.selected_response_points(*bounds, band) is selected192
+def test_graph_response_overlay_draws_curve_and_dots_only_for_effective_filters() -> None:
+    bands = [
+        core.EqBand(core.FILTER_TYPES["Bell"], 1000.0, gain_db=3.0),
+        core.EqBand(core.FILTER_TYPES["Bell"], 500.0, gain_db=-2.0, mute=True),
+        core.EqBand(core.FILTER_TYPES["Off"], 2000.0),
+    ]
+    window = GraphInteractionWindow(bands)
+    window.is_dark_appearance = lambda: False
+    context = FakeDotContext()
+
+    window.draw_graph_response_overlay(context, 640.0, 240.0, 58.0, 62.0, 26.0, 34.0)
+
+    assert context.stroke_count == 1
+    assert len(context.arcs) == 1
+    assert context.arcs[0][0] == window.frequency_to_x(1000.0, 640.0, 58.0, 62.0)
 
 
 class FocusSummaryWindow(window_graph.MiniEqWindowGraphMixin):
@@ -486,6 +515,30 @@ def test_graph_zero_offset_drag_selects_without_modifying_band() -> None:
     assert window.controller.q_updates == []
     assert window.engine_updates == []
     assert window.ui_updates == []
+
+
+def test_graph_drag_does_not_target_muted_filter() -> None:
+    window = GraphInteractionWindow(
+        [
+            core.EqBand(core.FILTER_TYPES["Bell"], 1000.0, gain_db=3.0, mute=True),
+            core.EqBand(core.FILTER_TYPES["Off"], 100.0),
+        ]
+    )
+    start_x, start_y = window.band_point(0)
+
+    window.on_graph_drag_begin(FakeGraphDragGesture(start_x, start_y), start_x, start_y)
+
+    assert window.drag_band_index is None
+    assert window.selected_band_index is None
+
+
+def test_graph_press_does_not_select_muted_filter() -> None:
+    window = GraphInteractionWindow([core.EqBand(core.FILTER_TYPES["Bell"], 1000.0, gain_db=3.0, mute=True)])
+    x = window.frequency_to_x(1000.0, 640.0, window_graph.GRAPH_PLOT_LEFT, window_graph.GRAPH_PLOT_RIGHT)
+
+    window.on_graph_pressed(None, 1, x, 120.0)
+
+    assert window.selected_band_index is None
 
 
 def test_graph_drag_uses_precision_threshold_before_modifying_band() -> None:

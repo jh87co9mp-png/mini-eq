@@ -339,8 +339,17 @@ class MiniEqWindowGraphMixin:
         width_f, height_f, left, right, top, bottom = self.graph_plot_bounds(width, height)
         freq = self.x_to_frequency(x, width_f, left, right)
         visible_limit = self.visible_band_limit()
-        visible_active = [index for index in self.active_band_indexes() if index < visible_limit]
-        candidates = visible_active or list(range(visible_limit))
+        visible_active = [
+            index
+            for index in self.active_band_indexes()
+            if index < visible_limit and not self.controller.bands[index].mute
+        ]
+        candidates = visible_active or [
+            index for index in range(visible_limit) if not self.controller.bands[index].mute
+        ]
+        if not candidates:
+            return
+
         target = min(
             candidates,
             key=lambda index: abs(math.log10(max(self.controller.bands[index].frequency, 10.0)) - math.log10(freq)),
@@ -357,9 +366,15 @@ class MiniEqWindowGraphMixin:
         width_f, height_f, left, right, top, bottom = self.graph_plot_bounds(width, height)
 
         visible_limit = self.visible_band_limit()
-        active = [index for index in self.active_band_indexes() if index < visible_limit]
+        active = [
+            index
+            for index in self.active_band_indexes()
+            if index < visible_limit and not self.controller.bands[index].mute
+        ]
         if not active:
-            active = list(range(visible_limit))
+            active = [index for index in range(visible_limit) if not self.controller.bands[index].mute]
+        if not active:
+            return
 
         best_index = -1
         min_dist = float("inf")
@@ -742,18 +757,6 @@ class MiniEqWindowGraphMixin:
     def graph_layout_key(self, width: float, height: float) -> tuple[int, int]:
         return (int(round(width)), int(round(height)))
 
-    def response_band_key(self, band) -> tuple[int, float, float, float, int, int, bool, bool]:
-        return (
-            int(band.filter_type),
-            round(float(band.frequency), 4),
-            round(float(band.gain_db), 4),
-            round(float(band.q), 5),
-            int(band.mode),
-            int(band.slope),
-            bool(band.mute),
-            bool(band.solo),
-        )
-
     def total_response_points(
         self,
         width: float,
@@ -763,16 +766,6 @@ class MiniEqWindowGraphMixin:
         top: float,
         bottom: float,
     ) -> list[tuple[float, float]]:
-        cache_key = (
-            self.graph_layout_key(width, height),
-            controller_sample_rate(self.controller),
-            round(float(self.controller.preamp_db), 4),
-            tuple(self.response_band_key(band) for band in self.controller.bands),
-        )
-
-        if getattr(self, "graph_response_cache_key", None) == cache_key:
-            return self.graph_response_cache_points
-
         pixels = list(range(int(left), int(width - right)))
         frequencies = [self.x_to_frequency(float(pixel), width, left, right) for pixel in pixels]
         db_values = total_response_db_at_frequencies(
@@ -782,52 +775,10 @@ class MiniEqWindowGraphMixin:
             frequencies,
             clamp_output=True,
         )
-        points = [
+        return [
             (float(pixel), self.db_to_y(float(db_value), height, top, bottom))
             for pixel, db_value in zip(pixels, db_values, strict=True)
         ]
-
-        self.graph_response_cache_key = cache_key
-        self.graph_response_cache_points = points
-        return points
-
-    def selected_response_points(
-        self,
-        width: float,
-        height: float,
-        left: float,
-        right: float,
-        top: float,
-        bottom: float,
-        selected_band,
-    ) -> list[tuple[float, float]]:
-        solo_active = bands_have_solo(self.controller.bands)
-        if not band_is_effective(selected_band, solo_active):
-            return []
-
-        cache_key = (
-            self.graph_layout_key(width, height),
-            controller_sample_rate(self.controller),
-            self.selected_band_index,
-            self.response_band_key(selected_band),
-        )
-
-        if getattr(self, "graph_selected_response_cache_key", None) == cache_key:
-            return self.graph_selected_response_cache_points
-
-        pixels = list(range(int(left), int(width - right)))
-        frequencies = [self.x_to_frequency(float(pixel), width, left, right) for pixel in pixels]
-        db_values = total_response_db_at_frequencies(
-            [selected_band], 0.0, controller_sample_rate(self.controller), frequencies, clamp_output=True
-        )
-        points = [
-            (float(pixel), self.db_to_y(float(db_value), height, top, bottom))
-            for pixel, db_value in zip(pixels, db_values, strict=True)
-        ]
-
-        self.graph_selected_response_cache_key = cache_key
-        self.graph_selected_response_cache_points = points
-        return points
 
     def draw_text(self, cr, text: str, x: float, y: float, rgb: tuple[float, float, float], size: float) -> None:
         cr.set_source_rgb(*rgb)
@@ -1003,64 +954,15 @@ class MiniEqWindowGraphMixin:
         bottom: float,
     ) -> None:
         dark = self.is_dark_appearance()
-        selected_line = (0.54, 0.74, 0.96, 0.18) if dark else (0.03, 0.32, 0.60, 0.24)
-        selected_response = (0.50, 0.80, 0.98) if dark else (0.02, 0.34, 0.62)
-        disabled_response = (0.58, 0.64, 0.72) if dark else (0.34, 0.40, 0.46)
         selected_point = FOCUS_BLUE_LIGHT if dark else (0.02, 0.30, 0.56)
         selected_halo = FOCUS_BLUE if dark else (0.02, 0.36, 0.68)
         effective_point = (0.78, 0.85, 0.93) if dark else (0.18, 0.25, 0.32)
-        inactive_point = (0.44, 0.50, 0.57) if dark else (0.50, 0.56, 0.62)
-        response_amber = RESPONSE_AMBER if dark else (0.82, 0.34, 0.02)
-        selected_entry = self.selected_band()
-        selected_points = []
-        if selected_entry is not None:
-            _, selected_band = selected_entry
-            selected_x = self.frequency_to_x(selected_band.frequency, width_f, left, right)
+        solo_active = bands_have_solo(self.controller.bands)
 
-            cr.set_source_rgba(*selected_line)
-            cr.set_line_width(1.4)
-            cr.move_to(selected_x, top)
-            cr.line_to(selected_x, height_f - bottom)
-            cr.stroke()
-
-            selected_points = self.selected_response_points(width_f, height_f, left, right, top, bottom, selected_band)
         points = self.total_response_points(width_f, height_f, left, right, top, bottom)
-
         if points:
-            base_y = self.db_to_y(0.0, height_f, top, bottom)
-            cr.move_to(points[0][0], base_y)
-            for x, y in points:
-                cr.line_to(x, y)
-            cr.line_to(points[-1][0], base_y)
-            cr.close_path()
-            gradient = cairo.LinearGradient(0, top, 0, height_f - bottom)
-            fill_alpha_top = 0.24 if self.controller.eq_enabled else 0.10
-            fill_alpha_bottom = 0.02 if self.controller.eq_enabled else 0.01
-            gradient.add_color_stop_rgba(0.0, *response_amber, fill_alpha_top)
-            gradient.add_color_stop_rgba(1.0, *response_amber, fill_alpha_bottom)
-            cr.set_source(gradient)
-            cr.fill()
-
-            if selected_points:
-                cr.set_source_rgba(*selected_response, 0.28 if self.controller.eq_enabled else 0.12)
-                cr.set_line_width(1.4)
-                cr.move_to(selected_points[0][0], selected_points[0][1])
-                for x, y in selected_points[1:]:
-                    cr.line_to(x, y)
-                cr.stroke()
-
-            cr.set_source_rgba(*response_amber, 0.12 if self.controller.eq_enabled else 0.06)
-            cr.set_line_width(6.0)
-            cr.new_path()
-            cr.move_to(points[0][0], points[0][1])
-            for x, y in points[1:]:
-                cr.line_to(x, y)
-            cr.stroke()
-
-            if self.controller.eq_enabled:
-                cr.set_source_rgb(*response_amber)
-            else:
-                cr.set_source_rgb(*disabled_response)
+            response_color = RESPONSE_AMBER if self.controller.eq_enabled else (0.34, 0.40, 0.46)
+            cr.set_source_rgb(*response_color)
             cr.set_line_width(2.6)
             cr.new_path()
             cr.move_to(points[0][0], points[0][1])
@@ -1068,11 +970,12 @@ class MiniEqWindowGraphMixin:
                 cr.line_to(x, y)
             cr.stroke()
 
-        active = self.active_band_indexes()
-        solo_active = bands_have_solo(self.controller.bands)
-
-        for index in active:
+        for index in self.active_band_indexes():
             band = self.controller.bands[index]
+            effective = band_is_effective(band, solo_active)
+            if not effective:
+                continue
+
             x = self.frequency_to_x(band.frequency, width_f, left, right)
             y = self.db_to_y(
                 total_response_db(
@@ -1086,14 +989,11 @@ class MiniEqWindowGraphMixin:
                 bottom,
             )
             selected = index == self.selected_band_index
-            effective = band_is_effective(band, solo_active)
             if selected:
                 cr.set_source_rgb(*selected_point)
-            elif effective:
-                cr.set_source_rgb(*effective_point)
             else:
-                cr.set_source_rgb(*inactive_point)
-            cr.arc(x, y, 5.8 if selected else (4.2 if effective else 3.6), 0.0, math.tau)
+                cr.set_source_rgb(*effective_point)
+            cr.arc(x, y, 5.8 if selected else 4.2, 0.0, math.tau)
             cr.fill()
 
             if selected:

@@ -200,10 +200,6 @@ class MiniEqWindow(
         self.pending_engine_band_indexes: set[int] = set()
         self.graph_background_revision = 0
         self.graph_response_revision = 0
-        self.graph_response_cache_key = None
-        self.graph_response_cache_points: list[tuple[float, float]] = []
-        self.graph_selected_response_cache_key = None
-        self.graph_selected_response_cache_points: list[tuple[float, float]] = []
         self.analyzer_last_frame_time = time.monotonic()
         self.utility_pane_button: Gtk.ToggleButton | None = None
         self.utility_pane_binding: GObject.Binding | None = None
